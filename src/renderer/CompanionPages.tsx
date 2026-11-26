@@ -11,6 +11,7 @@ import { currentLocale, date, day, hour, journalText, languages, message, number
 import { ObjectiveName } from './ObjectiveName';
 import { GameItemIcon, trackedItemIcon } from './GameItemIcon';
 import { MarkerDetails, markerStatusLabel, trackedMarkerDetails, type MarkerDetailsData } from './MarkerDetails';
+import { mapPlayerLocation, sameMapPlayerLocation, type MapPlayerLocation } from './mapPlayer';
 import { Minigames } from './Minigames';
 import { PageProgress } from './PageProgress';
 import { JourneyMetrics, JourneyProgress } from './JournalOverview';
@@ -115,8 +116,7 @@ function liveTracking(state: AppState, player: PlayerState | undefined): { tone:
 }
 
 function LiveIndicator({ state }: { state: AppState }) {
-  const player = usePlayer(state);
-  const s = liveTracking(state, player);
+  const s = liveTracking(state, state.player);
   return <div className={`sidebar-live ${s.tone}`} role="status" title={s.detail}>
     <span className="live-dot" aria-hidden="true" />
     <span><b>{t(s.label)}</b>{s.detail && <small>{s.detail}</small>}</span>
@@ -554,12 +554,18 @@ const englishAliases: Record<string, string[]> = {
   BottomOfTheWell: ['bottom of the well'], DeathMountainTrail: ['death mountain trail'], ZoraDomain: ["zora's domain"],
   ZoraRiver: ["zora's river"], ZoraFountain: ["zora's fountain"], SacredForestMeadow: ['sacred grove'],
 };
-/** Link's position: from the state, then live updates on their own channel (twice a second while moving). */
-function usePlayer(state: AppState): PlayerState | undefined {
-  const [player, setPlayer] = useState(state.player);
-  useEffect(() => setPlayer(state.player), [state.player]);
-  useEffect(() => api.onPlayer(p => setPlayer(p ?? undefined)), []);
-  return player;
+/** Region and floor changes rerender the map; frequent coordinates stay with the pin. */
+function useMapPlayer(state: AppState): MapPlayerLocation | undefined {
+  const [location, setLocation] = useState(() => mapPlayerLocation(state.player));
+  useEffect(() => {
+    const next = mapPlayerLocation(state.player);
+    setLocation(current => sameMapPlayerLocation(current, next) ? current : next);
+  }, [state.player]);
+  useEffect(() => api.onPlayer(player => {
+    const next = mapPlayerLocation(player);
+    setLocation(current => sameMapPlayerLocation(current, next) ? current : next);
+  }), []);
+  return location;
 }
 
 /** Shown on the map while Link's arrow comes from the save, not from the running game. */
@@ -573,6 +579,15 @@ function PlayerPin({ at, yaw, live }: { at: { x: number; y: number }; yaw: numbe
       <path d="M0,-13 L10,11 L0,5 L-10,11 Z" />
     </svg>
   </div>;
+}
+
+function LivePlayerPin({ state, placeId, mapId }: { state: AppState; placeId?: string; mapId?: string }) {
+  const [player, setPlayer] = useState(state.player);
+  useEffect(() => setPlayer(state.player), [state.player]);
+  useEffect(() => api.onPlayer(p => setPlayer(p ?? undefined)), []);
+  if (!player) return null;
+  if (placeId && (player.placeId !== placeId || player.mapId !== mapId || !player.at)) return null;
+  return <PlayerPin at={placeId ? player.at! : player.world} yaw={player.yaw} live={player.source === 'live'} />;
 }
 
 type Era ='all' | 'child' | 'adult';
@@ -776,7 +791,7 @@ export function StatusFilter({ show, onShow, total, left }: { show: MapBadgeStat
 }
 
 export function HyruleMap({ state, focus, onShowInChecklist }: { state: AppState; focus?: string; onShowInChecklist?: (id: string) => void }) {
-  const player = usePlayer(state);
+  const player = useMapPlayer(state);
   // The region opened by hand ('' = the world map).
   const [picked, setPicked] = useState('');
   const [era, setEra] = useState<Era>('all');
@@ -932,7 +947,7 @@ export function HyruleMap({ state, focus, onShowInChecklist }: { state: AppState
 
 
   return <NoSpoilers.Provider value={noSpoilers}><div ref={mapView} className={['map-view', mapOnly && 'map-only', crowded && 'crowded'].filter(Boolean).join(' ')}>
-    {player?.source === 'save' && <p className="map-note">{t(SAVE_POSITION_NOTE)}</p>}
+    {state.player?.source === 'save' && <p className="map-note">{t(SAVE_POSITION_NOTE)}</p>}
     <div className={sideOpen ? 'map-stage' : 'map-stage no-panel'}>
       <section className="map-main">
         {!inRegion ? <ZoomPan key="world" ratio={atlas.map.width / atlas.map.height} className="world-map" overlay={<><MapHud open={hudOpen} onToggle={() => setHudOpen(!hudOpen)} where={regionMenu} how={mapModes} />{!panelBelow && catDrawer}{onMap}</>} controls={<MapScreenButton on={mapOnly} toggle={toggleMapOnly} />}>
@@ -959,7 +974,7 @@ export function HyruleMap({ state, focus, onShowInChecklist }: { state: AppState
               })}</span>}
             </button>;
           })}
-          {player && <PlayerPin at={player.world} yaw={player.yaw} live={player.source === 'live'} />}
+          <LivePlayerPin state={state} />
         </ZoomPan> : showLocation && place ? <RegionAtlas key={selected} place={place} state={state} era={era} onEra={next => { setEra(next); setActive(undefined); }} filter={filter} onFilter={pickFilter} show={show} onShow={pickShow} hideDone={hideDone} player={player} follow={follow} regionMenu={regionMenu} mapModes={mapModes} overlay={onMap} onBack={back} hudOpen={hudOpen} onHud={() => setHudOpen(!hudOpen)} controls={<MapScreenButton on={mapOnly} toggle={toggleMapOnly} />} tracked={tracked}
             categoryRows={local} chosenCat={chosenCat} catsOpen={catsShown} onCats={openCats} below={panelBelow} focusItem={activeItem?.id} onPickItem={item => setActive(item)} onShowInChecklist={onShowInChecklist} />
           : <div className="zoom-viewport map-unmapped">
@@ -1086,7 +1101,7 @@ type AtlasPlace = (typeof atlas.places)[number];
 interface Pin extends MarkerDetailsData { id: string; filter?: string; at?: { map: string; x: number; y: number } }
 
 function RegionAtlas({ place, state, era, onEra, filter, onFilter, show, onShow, hideDone, player, follow, regionMenu, mapModes, overlay, onBack, hudOpen, onHud, controls, tracked, categoryRows, chosenCat: chosen, catsOpen, onCats, below, focusItem, onPickItem, onShowInChecklist }: {
-  place: AtlasPlace; state: AppState; era: Era; onEra: (era: Era) => void; filter: string; onFilter: (id: string) => void; show: MapBadgeStatus; onShow: (id: MapBadgeStatus) => void; hideDone: boolean; player?: PlayerState; follow: boolean; regionMenu?: ReactNode; mapModes?: ReactNode; overlay?: ReactNode; onBack?: () => void; hudOpen: boolean; onHud: () => void; controls?: ReactNode; tracked: TrackedPin[];
+  place: AtlasPlace; state: AppState; era: Era; onEra: (era: Era) => void; filter: string; onFilter: (id: string) => void; show: MapBadgeStatus; onShow: (id: MapBadgeStatus) => void; hideDone: boolean; player?: MapPlayerLocation; follow: boolean; regionMenu?: ReactNode; mapModes?: ReactNode; overlay?: ReactNode; onBack?: () => void; hudOpen: boolean; onHud: () => void; controls?: ReactNode; tracked: TrackedPin[];
   categoryRows: MapRow[]; chosenCat?: CategoryCounter; catsOpen: boolean; onCats: (open: boolean) => void; below?: boolean;
   /** Checklist row picked outside the map (side list, "View on map"): its marker gets selected. */
   focusItem?: string; onPickItem?: (item: TrackedItem) => void; onShowInChecklist?: (id: string) => void;
@@ -1197,7 +1212,7 @@ function RegionAtlas({ place, state, era, onEra, filter, onFilter, show, onShow,
             </span>}
           </button>;
         })}
-        {here?.at && here.mapId === currentFloor.id && <PlayerPin at={here.at} yaw={here.yaw} live={here.source === 'live'} />}
+        <LivePlayerPin state={state} placeId={place.id} mapId={currentFloor.id} />
         {!docked && card}
       </div>
     </ZoomPan> : <div className="zoom-viewport map-unmapped">

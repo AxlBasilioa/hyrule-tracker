@@ -153,7 +153,7 @@ export class Controller {
 
   onState(fn: (s: AppState) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   private emit() { for (const fn of this.listeners) fn(this.state); }
-  /** Link's position changes (live, up to twice a second), without resending the whole state. */
+  /** Live position updates use a separate channel from save state. */
   onPlayer(fn: (p: PlayerState | undefined) => void) { this.playerListeners.add(fn); return () => this.playerListeners.delete(fn); }
 
   /** Live position while following the latest save and the game can be read; else the save's. */
